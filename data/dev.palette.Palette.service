@@ -1,0 +1,27 @@
+# systemd user unit for the palette daemon.
+#
+# Install:
+#   cp data/dev.palette.Palette.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dev.palette.Palette.service
+#
+# The unit name matches the app id so KDE's portal attributes the
+# GlobalShortcuts binding to the same identity as the .desktop file.
+
+[Unit]
+Description=Palette — universal command palette daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=exec
+# Adjust if the binary lives elsewhere (dev builds: target/release/palette).
+ExecStart=%h/.local/bin/palette daemon
+Restart=on-failure
+RestartSec=2
+Slice=app.slice
+# Nvidia + GTK4 note: if rendering glitches occur, uncomment:
+# Environment=GSK_RENDERER=ngl
+
+[Install]
+WantedBy=graphical-session.target

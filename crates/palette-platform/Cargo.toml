@@ -1,0 +1,24 @@
+[package]
+name = "palette-platform"
+description = "OS abstraction traits and their Linux implementations: global hotkey, window control, clipboard, terminal spawning."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+palette-core.workspace = true
+arboard.workspace = true
+ashpd.workspace = true
+async-channel.workspace = true
+async-trait.workspace = true
+bitflags.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+zbus.workspace = true

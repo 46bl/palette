@@ -1,0 +1,26 @@
+[package]
+name = "palette-app"
+description = "The palette binary: GTK4 layer-shell overlay, tokio<->glib bridge, CLI verbs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "palette"
+path = "src/main.rs"
+
+[dependencies]
+palette-core.workspace = true
+palette-platform.workspace = true
+palette-providers.workspace = true
+anyhow.workspace = true
+ashpd.workspace = true
+async-channel.workspace = true
+clap.workspace = true
+gtk4.workspace = true
+gtk4-layer-shell.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zbus.workspace = true

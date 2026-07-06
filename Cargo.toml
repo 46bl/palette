@@ -1,0 +1,65 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/palette-core",
+    "crates/palette-platform",
+    "crates/palette-providers",
+    "crates/palette-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+
+[workspace.dependencies]
+# async
+tokio = { version = "1.52", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util", "net"] }
+tokio-util = "0.7"
+async-channel = "2.5"
+async-trait = "0.1"
+futures-util = "0.3"
+
+# ui (palette-app only)
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.8"
+glib = "0.22"
+gio = "0.22"
+
+# dbus / portals
+zbus = { version = "5.16", default-features = false, features = ["tokio"] }
+ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts"] }
+
+# system
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+nix = { version = "0.31", features = ["signal"] }
+fend-core = "1.5"
+freedesktop-desktop-entry = "0.8"
+rusqlite = { version = "0.40", features = ["bundled"] }
+arboard = { version = "3.6", features = ["wayland-data-control"] }
+ssh2-config = "0.7"
+notify = "8.2"
+notify-debouncer-full = "0.7"
+tempfile = "3"
+toml = "0.9"
+uuid = { version = "1", features = ["v4"] }
+
+# serialization / cli / misc
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4.6", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+thiserror = "2"
+anyhow = "1"
+bitflags = "2"
+
+# intra-workspace
+palette-core = { path = "crates/palette-core" }
+palette-platform = { path = "crates/palette-platform" }
+palette-providers = { path = "crates/palette-providers" }
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

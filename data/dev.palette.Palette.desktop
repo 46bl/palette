@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Palette
+GenericName=Command Palette
+Comment=Universal command palette — apps, windows, processes, SSH, calculator
+Exec=palette daemon
+Icon=system-search
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+X-KDE-StartupNotify=false

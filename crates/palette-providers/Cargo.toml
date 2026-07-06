@@ -1,0 +1,29 @@
+[package]
+name = "palette-providers"
+description = "Built-in palette providers: applications, calculator, processes, windows, SSH hosts, plus the SQLite-backed usage store and background indexer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+palette-core.workspace = true
+palette-platform.workspace = true
+async-trait.workspace = true
+freedesktop-desktop-entry.workspace = true
+notify.workspace = true
+notify-debouncer-full.workspace = true
+fend-core.workspace = true
+nix.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ssh2-config.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

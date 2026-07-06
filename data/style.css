@@ -1,0 +1,62 @@
+/* Overlay chrome. Layer-shell surfaces get no server-side decorations, so
+ * all visible chrome (rounded panel, border, shadow) is drawn here. */
+
+window.palette-window {
+    background-color: transparent;
+}
+
+.palette-root {
+    background-color: alpha(#181825, 0.96);
+    border: 1px solid alpha(#89b4fa, 0.35);
+    border-radius: 14px;
+    box-shadow: 0 8px 32px alpha(black, 0.45);
+    padding: 10px;
+}
+
+entry.palette-entry {
+    font-size: 17px;
+    background-color: alpha(#313244, 0.6);
+    border: none;
+    border-radius: 8px;
+    padding: 8px 12px;
+    margin-bottom: 8px;
+    caret-color: #89b4fa;
+    color: #cdd6f4;
+}
+
+entry.palette-entry image {
+    color: #7f849c;
+}
+
+scrolledwindow.palette-results {
+    background: transparent;
+}
+
+listview.palette-list {
+    background: transparent;
+}
+
+listview.palette-list > row {
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+
+listview.palette-list > row:selected {
+    background-color: alpha(#89b4fa, 0.22);
+}
+
+.palette-title {
+    font-size: 14px;
+    color: #cdd6f4;
+}
+
+.palette-subtitle {
+    font-size: 11px;
+    color: #7f849c;
+}
+
+.palette-provider-tag {
+    font-size: 9px;
+    color: #585b70;
+    letter-spacing: 1px;
+}
