@@ -65,8 +65,8 @@ use palette_core::{
     ResultItem, fuzzy_score,
 };
 use palette_platform::windows::{
-    DesktopSnapshot, OutputInfo, Rect, TileEdge, WindowAction, WindowBackend, WindowError,
-    WindowInfo, detect_backend,
+    DesktopSnapshot, OutputInfo, Rect, TileEdge, WindowAction, WindowBackend, WindowCaps,
+    WindowError, WindowInfo,
 };
 
 use crate::store::UsageStore;
@@ -96,7 +96,18 @@ impl WindowsProvider {
     /// valid end state (non-KDE session): the provider then serves empty
     /// results instead of erroring.
     pub async fn detect(store: Option<UsageStore>) -> Self {
-        Self::new(detect_backend().await, store)
+        Self::detect_with_override(store, None).await
+    }
+
+    /// `override_name` comes from the config file's `[backends] windows`.
+    pub async fn detect_with_override(
+        store: Option<UsageStore>,
+        override_name: Option<&str>,
+    ) -> Self {
+        Self::new(
+            palette_platform::windows::detect_backend_with_override(override_name).await,
+            store,
+        )
     }
 
     pub fn new(backend: Option<Arc<dyn WindowBackend>>, store: Option<UsageStore>) -> Self {
@@ -313,6 +324,15 @@ impl Provider for WindowsProvider {
             return Ok(vec![]);
         }
 
+        // Honest capability gating: a verb the backend cannot perform gets
+        // one inert hint row instead of rows that would fail on Enter.
+        let caps = backend.caps();
+        if let Some(prefix) = ctx.prefix
+            && let Some(verb) = prefix_unsupported(prefix, caps)
+        {
+            return Ok(vec![unsupported_row(verb, backend.id())]);
+        }
+
         let snap = self.snapshot(backend).await?;
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -351,6 +371,15 @@ impl Provider for WindowsProvider {
             None => WindowCommand::needle_only(&ctx.term),
         };
 
+        // Compound grammars (`move … workspace 3`) gate on the parsed
+        // argument, not the prefix — `move` itself may be fine while the
+        // workspace form isn't.
+        if let Some(arg) = &command.arg
+            && let Some(verb) = arg_unsupported(arg, caps)
+        {
+            return Ok(vec![unsupported_row(verb, backend.id())]);
+        }
+
         let mut items: Vec<ResultItem> = if command.needle.is_empty() {
             // Bare prefix (`win`, `center DP-1`, …): every window in MRU
             // order, scored by recency so the aggregator keeps that order.
@@ -358,14 +387,14 @@ impl Provider for WindowsProvider {
             snap.windows
                 .iter()
                 .enumerate()
-                .map(|(idx, win)| make_item(win, (total - idx) as f32, ctx.prefix, &command))
+                .map(|(idx, win)| make_item(win, (total - idx) as f32, ctx.prefix, &command, caps))
                 .collect()
         } else {
             snap.windows
                 .iter()
                 .filter_map(|win| {
                     window_score(&command.needle, win)
-                        .map(|score| make_item(win, score, ctx.prefix, &command))
+                        .map(|score| make_item(win, score, ctx.prefix, &command, caps))
                 })
                 .collect()
         };
@@ -704,6 +733,54 @@ fn parse_window_command(
     }
 }
 
+/// A prefix whose verb the backend cannot perform at all, regardless of
+/// arguments. Returns the human verb name for the hint row. `Move` and
+/// `Center` are argument-dependent and gate in [`arg_unsupported`];
+/// `Float` is deliberately ungated — every supported backend can float.
+fn prefix_unsupported(prefix: Prefix, caps: WindowCaps) -> Option<&'static str> {
+    let (needed, verb) = match prefix {
+        Prefix::Tile => (WindowCaps::TILE, "Tile"),
+        Prefix::Fullscreen => (WindowCaps::FULLSCREEN, "Fullscreen"),
+        Prefix::Pin => (WindowCaps::PIN, "Pin"),
+        Prefix::Opacity => (WindowCaps::OPACITY, "Opacity"),
+        Prefix::Minimize => (WindowCaps::MINIMIZE, "Minimize"),
+        Prefix::Swap => (WindowCaps::SWAP, "Swap"),
+        Prefix::Workspace => (WindowCaps::WORKSPACES, "Workspace switching"),
+        Prefix::Resize => (WindowCaps::RESIZE, "Resize"),
+        Prefix::Close => (WindowCaps::CLOSE, "Close"),
+        // Layout apply restores frames via SetFrame: move + resize.
+        Prefix::Layout => (WindowCaps::MOVE | WindowCaps::RESIZE, "Layouts"),
+        _ => return None,
+    };
+    (!caps.contains(needed)).then_some(verb)
+}
+
+/// A parsed trailing argument the backend cannot honor (the compound
+/// `move`/`center` grammars select different capabilities per form).
+fn arg_unsupported(arg: &PendingArg, caps: WindowCaps) -> Option<&'static str> {
+    let (needed, verb) = match arg {
+        PendingArg::Center { .. } | PendingArg::MoveTo { .. } => (WindowCaps::MOVE, "Move"),
+        PendingArg::MoveToOutput { .. } => (WindowCaps::MOVE_TO_OUTPUT, "Move to output"),
+        PendingArg::Resize { .. } => (WindowCaps::RESIZE, "Resize"),
+        PendingArg::Tile { .. } => (WindowCaps::TILE, "Tile"),
+        PendingArg::Fullscreen => (WindowCaps::FULLSCREEN, "Fullscreen"),
+        PendingArg::Pin => (WindowCaps::PIN, "Pin"),
+        PendingArg::Opacity { .. } => (WindowCaps::OPACITY, "Opacity"),
+        PendingArg::MoveToWorkspace { .. } => (WindowCaps::WORKSPACES, "Move to workspace"),
+        PendingArg::Swap { .. } => (WindowCaps::SWAP, "Swap"),
+        PendingArg::Float => return None,
+    };
+    (!caps.contains(needed)).then_some(verb)
+}
+
+/// The inert row shown when a verb is gated off by backend capabilities.
+fn unsupported_row(verb: &str, backend_id: &str) -> ResultItem {
+    hint_row(
+        format!("{verb} isn't available here"),
+        format!("The {backend_id} window backend doesn't support this"),
+    )
+}
+
 /// The fixed tile-edge vocabulary. Anything else stays in the needle.
 fn parse_edge(token: &str) -> Option<TileEdge> {
     Some(match token.to_ascii_lowercase().as_str() {
@@ -762,8 +839,9 @@ fn make_item(
     score: f32,
     prefix: Option<Prefix>,
     command: &WindowCommand,
+    caps: WindowCaps,
 ) -> ResultItem {
-    let (subtitle, actions) = describe(win, prefix, command.arg.as_ref());
+    let (subtitle, actions) = describe(win, prefix, command.arg.as_ref(), caps);
     ResultItem {
         id: encode_item_id(&win.id, command.arg.as_ref()),
         title: win.title.clone(),
@@ -775,11 +853,15 @@ fn make_item(
     }
 }
 
-/// Subtitle ("what Enter does") and action set for one row.
+/// Subtitle ("what Enter does") and action set for one row. `caps` prunes
+/// the general action set on the `win`/`focus`/unprefixed rows; the
+/// prefix- and argument-selected arms were already capability-gated at
+/// query time.
 fn describe(
     win: &WindowInfo,
     prefix: Option<Prefix>,
     arg: Option<&PendingArg>,
+    caps: WindowCaps,
 ) -> (String, Vec<Action>) {
     match (prefix, arg) {
         (_, Some(PendingArg::Center { output })) => (
@@ -886,27 +968,37 @@ fn describe(
                 Action::new("focus", "Focus"),
             ],
         ),
-        // `win`, `focus`, unprefixed: the full window-management set.
-        _ => (
-            format!("Focus — {} on {}", win.app_class, win.output),
-            vec![
-                Action::new("focus", "Focus"),
-                Action::destructive("close", "Close window"),
-                Action::new(
+        // `win`, `focus`, unprefixed: the full window-management set,
+        // pruned to what the backend can actually do.
+        _ => {
+            let mut actions = vec![Action::new("focus", "Focus")];
+            if caps.contains(WindowCaps::CLOSE) {
+                actions.push(Action::destructive("close", "Close window"));
+            }
+            if caps.contains(WindowCaps::MINIMIZE) {
+                actions.push(Action::new(
                     "toggle-minimize",
                     if win.minimized { "Restore" } else { "Minimize" },
-                ),
-                Action::new("toggle-maximize", "Toggle maximize"),
-                Action::new(
+                ));
+            }
+            if caps.contains(WindowCaps::MAXIMIZE) {
+                actions.push(Action::new("toggle-maximize", "Toggle maximize"));
+            }
+            if caps.contains(WindowCaps::KEEP_ABOVE) {
+                actions.push(Action::new(
                     "keep-above",
                     if win.keep_above {
                         "Unset keep above"
                     } else {
                         "Keep above"
                     },
-                ),
-            ],
-        ),
+                ));
+            }
+            (
+                format!("Focus — {} on {}", win.app_class, win.output),
+                actions,
+            )
+        }
     }
 }
 
@@ -1041,11 +1133,21 @@ fn decode_fragment(fragment: &str) -> Option<PendingArg> {
     }
 }
 
-/// A backend window id: either a canonical uuid (KWin) or a Hyprland
-/// window address — the union of two exact shapes, nothing looser. The
-/// platform backend re-validates as the second line of defense.
+/// A backend window id: a canonical uuid (KWin), a Hyprland window
+/// address, or a bare numeric id (niri/sway u64) — the union of three
+/// exact shapes, nothing looser. The platform backend re-validates as the
+/// second line of defense.
 fn valid_window_id(s: &str) -> bool {
-    valid_uuid(s) || valid_hyprland_address(s)
+    valid_uuid(s) || valid_hyprland_address(s) || valid_numeric_id(s)
+}
+
+/// niri/sway window id: a bare decimal u64 (1–20 digits, no leading `+`,
+/// no sign). `0x…` addresses never match (they carry the `x`).
+fn valid_numeric_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 20
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u64>().is_ok()
 }
 
 /// Canonical hyphenated uuid shape: 36 chars, hyphens at 8/13/18/23, hex
@@ -1586,6 +1688,7 @@ mod tests {
     struct FakeBackend {
         snap: DesktopSnapshot,
         fail: FailMode,
+        caps: WindowCaps,
         acts: StdMutex<Vec<(String, WindowAction)>>,
         switches: StdMutex<Vec<u32>>,
     }
@@ -1596,9 +1699,14 @@ mod tests {
         }
 
         fn with_snapshot(fail: FailMode, snap: DesktopSnapshot) -> Arc<Self> {
+            Self::with_caps(fail, snap, WindowCaps::all())
+        }
+
+        fn with_caps(fail: FailMode, snap: DesktopSnapshot, caps: WindowCaps) -> Arc<Self> {
             Arc::new(Self {
                 snap,
                 fail,
+                caps,
                 acts: StdMutex::new(vec![]),
                 switches: StdMutex::new(vec![]),
             })
@@ -1611,7 +1719,7 @@ mod tests {
             "fake"
         }
         fn caps(&self) -> WindowCaps {
-            WindowCaps::all()
+            self.caps
         }
         async fn snapshot(&self) -> Result<DesktopSnapshot, WindowError> {
             Ok(self.snap.clone())
@@ -1674,6 +1782,102 @@ mod tests {
             provider_id: "windows".into(),
             query_id: 1,
         }
+    }
+
+    // ---- capability gating ------------------------------------------
+
+    /// The niri backend's advertised capability set (no minimize /
+    /// maximize / keep-above / tile / pin / opacity / swap).
+    fn niri_like_caps() -> WindowCaps {
+        WindowCaps::LIST
+            | WindowCaps::FOCUS
+            | WindowCaps::CLOSE
+            | WindowCaps::FULLSCREEN
+            | WindowCaps::MOVE
+            | WindowCaps::RESIZE
+            | WindowCaps::MOVE_TO_OUTPUT
+            | WindowCaps::WORKSPACES
+    }
+
+    fn provider_with_caps(caps: WindowCaps) -> WindowsProvider {
+        let backend = FakeBackend::with_caps(FailMode::None, snapshot(), caps);
+        WindowsProvider::new(Some(backend), None)
+    }
+
+    #[tokio::test]
+    async fn unsupported_prefix_yields_one_hint_row() {
+        let provider = provider_with_caps(niri_like_caps());
+        for raw in [
+            "pin kitty",
+            "opacity kitty 80",
+            "minimize kitty",
+            "tile kitty left",
+        ] {
+            let items = provider
+                .query(&ctx(raw), CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(items.len(), 1, "{raw}: expected one hint row");
+            assert_eq!(items[0].id, HINT_ID, "{raw}");
+            assert!(items[0].title.contains("isn't available"), "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn unsupported_arg_form_yields_hint_but_prefix_still_works() {
+        // No WORKSPACES: `move X workspace N` gates, plain `move X DP-1`
+        // still produces window rows.
+        let caps = niri_like_caps() - WindowCaps::WORKSPACES;
+        let provider = provider_with_caps(caps);
+        let items = provider
+            .query(&ctx("move kitty workspace 2"), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, HINT_ID);
+
+        let items = provider
+            .query(&ctx("move kitty DP-1"), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!items.is_empty());
+        assert_ne!(items[0].id, HINT_ID);
+    }
+
+    #[tokio::test]
+    async fn general_action_set_prunes_to_caps() {
+        let provider = provider_with_caps(niri_like_caps());
+        let items = provider
+            .query(&ctx("win kitty"), CancellationToken::new())
+            .await
+            .unwrap();
+        let ids: Vec<&str> = items[0].actions.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&"focus"));
+        assert!(ids.contains(&"close"));
+        assert!(!ids.contains(&"toggle-minimize"));
+        assert!(!ids.contains(&"toggle-maximize"));
+        assert!(!ids.contains(&"keep-above"));
+
+        // Full caps keep the full set.
+        let full = provider_with_caps(WindowCaps::all());
+        let items = full
+            .query(&ctx("win kitty"), CancellationToken::new())
+            .await
+            .unwrap();
+        let ids: Vec<&str> = items[0].actions.iter().map(|a| a.id.as_str()).collect();
+        assert!(ids.contains(&"toggle-minimize"));
+        assert!(ids.contains(&"keep-above"));
+    }
+
+    #[tokio::test]
+    async fn workspace_prefix_gates_on_caps() {
+        let provider = provider_with_caps(niri_like_caps() - WindowCaps::WORKSPACES);
+        let items = provider
+            .query(&ctx("workspace 2"), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, HINT_ID);
     }
 
     // ---- grammar ----------------------------------------------------
@@ -2016,6 +2220,31 @@ mod tests {
             })
         );
         assert_eq!(parse_item_id("windows:hint"), Some(ParsedItem::Hint));
+    }
+
+    #[test]
+    fn numeric_ids_are_accepted_for_niri_and_sway() {
+        // Bare u64 ids (niri/sway backends) round-trip like uuid/address.
+        for id in ["1", "42", "18446744073709551615"] {
+            assert!(valid_window_id(id), "{id:?} should be a valid window id");
+            let item = format!("windows:{id}");
+            assert!(
+                parse_item_id(&item).is_some(),
+                "{item:?} should parse as a window item"
+            );
+        }
+        for bad in [
+            "",
+            "-1",
+            "+1",
+            "1 ",
+            " 1",
+            "18446744073709551616", // u64::MAX + 1 → parse fails
+            "1e5",
+            "0x1g",
+        ] {
+            assert!(!valid_numeric_id(bad), "{bad:?} should be rejected");
+        }
     }
 
     #[test]
@@ -3055,7 +3284,7 @@ mod tests {
 
         const CLASS: &str = "palette-m12-layout";
 
-        let Some(backend) = detect_backend().await else {
+        let Some(backend) = palette_platform::windows::detect_backend().await else {
             eprintln!("SKIP: org.kde.KWin not available on the session bus");
             return;
         };

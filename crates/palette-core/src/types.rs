@@ -136,6 +136,8 @@ pub enum Prefix {
     Timer,
     /// `snip [add|remove] <name> [text]` — saved text snippets.
     Snip,
+    /// `clip <query>` — search and restore clipboard history.
+    Clip,
 }
 
 /// One parsed query, as handed to every participating provider.

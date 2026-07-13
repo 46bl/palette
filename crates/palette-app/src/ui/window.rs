@@ -15,7 +15,7 @@ use gtk4 as gtk;
 use gtk4::{gdk, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 
-use palette_core::{EnterModifier, ResultItem};
+use palette_core::{EnterModifier, IconHint, ResultItem};
 
 use super::results::ResultsList;
 
@@ -63,7 +63,8 @@ impl PaletteWindow {
             // surface on the active output (verified KWin behavior).
         } else {
             // Non-Wayland session (X11 dev run): plain centered window.
-            // Proper X11 EWMH hints land with the `x11-fallback` feature.
+            // Proper X11 EWMH hints would come with a future X11 backend
+            // (not yet implemented).
             tracing::warn!("layer-shell unsupported on this session; using a plain window");
         }
 
@@ -241,6 +242,23 @@ impl PaletteWindow {
         // set_text("") is signal-less when the entry was already empty;
         // force a fresh query so the default view is current every open.
         self.entry.emit_by_name::<()>("search-changed", &[]);
+    }
+
+    /// Show a single display-only error row and keep the overlay open, so a
+    /// failed action (SSH terminal missing, window backend timeout, clipboard
+    /// write error) is visible instead of silently swallowed. The row has no
+    /// actions — Enter is inert on it (the controller no-ops when an item has
+    /// no actions) — and the next keystroke re-queries and clears it.
+    pub fn show_error(&self, message: &str) {
+        self.results.set_items(&[ResultItem {
+            id: "error".into(),
+            title: message.to_string(),
+            subtitle: Some("action failed — keep typing to dismiss".into()),
+            score: 1.0,
+            provider_id: String::new(),
+            icon: Some(IconHint::Named("dialog-error".into())),
+            actions: Vec::new(),
+        }]);
     }
 
     pub fn hide(&self) {

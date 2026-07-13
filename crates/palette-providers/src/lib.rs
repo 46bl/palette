@@ -2,6 +2,7 @@
 
 pub mod apps;
 pub mod calc;
+pub mod clip;
 pub mod files;
 pub mod indexer;
 pub mod port;

@@ -19,6 +19,18 @@ pub struct PaletteConfig {
     pub terminal: TerminalConfig,
     pub providers: ProvidersConfig,
     pub files: FilesConfig,
+    pub backends: BackendsConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct BackendsConfig {
+    /// Window-control backend: "auto" (default), "kwin", "hyprland",
+    /// "niri", "sway", or "none". Unknown values fall back to auto.
+    pub windows: Option<String>,
+    /// Clipboard-history backend: "auto" (default), "klipper",
+    /// "cliphist", or "none".
+    pub clipboard_history: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -155,6 +167,8 @@ pub const SAMPLE: &str = r#"# Palette configuration. Every key is optional; dele
 #trigger = "ALT+space"
 
 [ui]
+# Overlay size in pixels. Unset (or zero) width/height fall back to the
+# built-in defaults (640x420).
 #width = 640
 #height = 420
 
@@ -179,6 +193,12 @@ pub const SAMPLE: &str = r#"# Palette configuration. Every key is optional; dele
 #extra_roots = ["~/work", "/srv/media"]
 # Directory depth to walk below each root.
 #max_depth = 4
+
+[backends]
+# Backend selection overrides; the default "auto" detects the running
+# compositor/DE. Set only for exotic setups.
+#windows = "auto"            # auto | kwin | hyprland | niri | sway | none
+#clipboard_history = "auto"  # auto | klipper | cliphist | none
 "#;
 
 #[cfg(test)]
@@ -234,6 +254,22 @@ mod tests {
         assert_eq!(config.files.max_depth, Some(6));
         assert_eq!(config.terminal.program.as_deref(), Some("alacritty"));
         assert_eq!(config.hotkey.trigger, "SUPER+p");
+    }
+
+    #[test]
+    fn backends_section_parses() {
+        let config = PaletteConfig::parse(
+            "[backends]\nwindows = \"sway\"\nclipboard_history = \"cliphist\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.backends.windows.as_deref(), Some("sway"));
+        assert_eq!(
+            config.backends.clipboard_history.as_deref(),
+            Some("cliphist")
+        );
+        // Absent section = all-auto defaults.
+        let config = PaletteConfig::parse("").unwrap();
+        assert_eq!(config.backends.windows, None);
     }
 
     #[test]

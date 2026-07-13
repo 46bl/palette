@@ -2,13 +2,17 @@
 
 A universal command palette for Linux desktops — Spotlight/Raycast-style, but
 focused on OS control rather than web search. Alt+Space opens a centered
-overlay; type to search applications, windows, and processes; prefixes drive
-the calculator (`=`), process control (`proc`/`kill`), window management
-(`win`/`focus`/`move`/`center`/`resize`), and SSH (`ssh`).
+overlay; type to search applications, windows, and processes. Prefixes drive
+the calculator (`=`), process control (`proc`/`kill`/`port`), deep window
+management (`win`/`move`/`tile`/`workspace`/`layout`/…), SSH (`ssh`), web
+search bangs (`?`/`g`/`gh`/…), files and recents, timers, snippets, clipboard
+history (`clip`), and system commands (lock/logout/brightness/screenshot/…).
 
-Built Linux-first for **KDE Plasma on Wayland** (KWin), with clean OS
-abstraction traits so other compositors and platforms can add backends
-without touching providers.
+Runs on **KDE Plasma (KWin), Hyprland, niri, and sway** — each subsystem
+(window control, clipboard history, lock, logout, brightness, night light,
+screenshot, do-not-disturb) is detected at runtime and backed by the right
+mechanism per environment, degrading honestly where a feature genuinely can't
+work. A clean `WindowBackend` trait keeps providers compositor-agnostic.
 
 ```
 ┌─────────────────────────────────────┐
@@ -28,12 +32,17 @@ without touching providers.
   true overlay behavior; anything else falls back to a plain window
 - XDG Desktop Portal with the `GlobalShortcuts` interface (KDE, GNOME,
   Hyprland) for the global hotkey; otherwise bind a key to `palette toggle`
+  (see [Hotkey per compositor](#hotkey-per-compositor))
+- Optional, outside KDE: [`cliphist`](https://github.com/sentriz/cliphist) +
+  `wl-clipboard` for clipboard history, and `grim`/`slurp` for screenshots
+  (Arch: `pacman -S cliphist wl-clipboard grim slurp`). Each feature hides
+  its rows when its tool is absent — nothing is required
 
 ## Build, run, test
 
 ```sh
 cargo build --workspace                  # debug build
-cargo test  --workspace                  # 120+ unit + integration tests
+cargo test  --workspace                  # 330+ unit + integration tests
 cargo run -p palette-app -- daemon       # start the resident daemon
 
 # from another terminal:
@@ -41,17 +50,23 @@ cargo run -p palette-app -- toggle       # show/hide the overlay
 cargo run -p palette-app -- doctor       # backend diagnostics
 ```
 
-First daemon run on KDE: a one-time consent dialog asks to bind **Alt+Space**
-(pre-filled). Accept it; the binding then persists across restarts and is
-manageable under System Settings → Shortcuts. For portal identity to stick,
-install the desktop file once:
+For a real install, use the bundled script:
 
 ```sh
-sed "s|^Exec=palette|Exec=$PWD/target/debug/palette|" \
-    data/dev.palette.Palette.desktop > ~/.local/share/applications/dev.palette.Palette.desktop
+./install.sh            # release build + binary + desktop file + systemd unit
+./install.sh --uninstall
 ```
 
-Autostart: see `data/dev.palette.Palette.service` (systemd user unit).
+It builds `target/release/palette`, installs it to `~/.local/bin` (honoring
+`$XDG_BIN_HOME`), and writes the desktop file and systemd user unit at matching
+paths with the `Exec`/`ExecStart` rewritten to the absolute binary — so the
+portal app-id, autostart, and `palette toggle` all agree. It then prints the
+`systemctl --user enable --now dev.palette.Palette.service` step for autostart
+(see `data/dev.palette.Palette.service`).
+
+First daemon run on KDE: a one-time consent dialog asks to bind **Alt+Space**
+(pre-filled). Accept it; the binding then persists across restarts and is
+manageable under System Settings → Shortcuts.
 
 ## Configuration
 
@@ -100,6 +115,8 @@ wins).
 | `snip addr`, `snip add addr 42 Main St`, `snip remove addr` | saved text snippets; Enter copies |
 | `= 5 feet in cm`, `= 0x2f`, `= 1GiB in MB` | fend-powered units/bases (predictable arithmetic stays hand-rolled: `14 % 5` is modulo) |
 | `lock`, `suspend`, `shutdown`, `logout`, `screenshot region`, `night light` | system commands (destructive ones confirm first) |
+| `volume 40`, `mute`, `brightness 60`, `dnd` | set volume/brightness, toggle mute, toggle do-not-disturb |
+| `clip <query>` | search clipboard history; Enter copies the entry back |
 
 **Keys:** ↑/↓ select · Enter runs the default action · Tab/→ opens the
 action list · Esc/← backs out or closes. On files: Ctrl+Enter reveals in
@@ -120,7 +137,7 @@ global hotkey (xdg portal) ─┐
                             │        ▼
                             │   providers (parallel, on tokio)
                             │   apps · calc · procs · windows · ssh · search
-                            │   files · port · timers · snippets · system
+                            │   files · port · timers · snippets · system · clip
                             │        │ per-provider results
                             │        ▼
                             └──  UI pump ── stale-generation rejection,
@@ -136,13 +153,16 @@ Crates:
   grammar, aggregator, frecency math. No OS, GTK, or DBus dependencies;
   every provider-facing type is serde-serializable so providers can later
   move out of process (JSON Lines over stdio) without changing the trait.
-- **palette-platform** — OS backends: portal global shortcuts, KWin
-  window control (scripting over DBus), clipboard (wlr/ext data-control),
-  terminal discovery/spawning.
-- **palette-providers** — eleven providers (apps, calculator with fend
+- **palette-platform** — OS backends behind small traits, selected at
+  runtime by an `EnvKind` probe: portal global shortcuts; window control
+  (KWin scripting over DBus, Hyprland/niri/sway over their IPC sockets);
+  clipboard write (wlr/ext data-control) and history (klipper or cliphist);
+  multi-environment system commands (lock, logout, brightness, night light,
+  screenshot, DND); terminal discovery/spawning.
+- **palette-providers** — twelve providers (apps, calculator with fend
   fallback, processes, windows, SSH, web search, files/recents, ports,
-  timers, snippets, system commands) plus the SQLite usage store and the
-  background `.desktop` re-indexer.
+  timers, snippets, system commands, clipboard history) plus the SQLite
+  usage store and the background `.desktop` re-indexer.
 - **palette-app** — the `palette` binary: GTK4 UI, tokio↔GLib bridge, CLI.
 
 Saved layouts record, per window: app class, workspace, output, and
@@ -161,32 +181,109 @@ SQLite (`$XDG_DATA_HOME/palette/palette.db`). Ties break deterministically.
 
 - No query text ever reaches a shell. Launches go through
   `gio::AppInfo` (Exec field codes handled by GLib), signals through
-  `nix::kill`, SSH through `Command` argument vectors, and KWin scripts are
-  templates whose only dynamic values are charset-validated bus names,
-  UUID-re-serialized window ids, and integers. Web searches percent-encode
-  the query, require http(s) templates containing `{query}`, and open via
-  gio's default-browser launch — custom engine keywords cannot shadow the
-  core grammar.
+  `nix::kill`, SSH and every compositor helper (`hyprctl`, `swaymsg`,
+  `niri msg`, `grim`, `slurp`, `dunstctl`, lockers) through `Command`
+  argument vectors, and KWin scripts are templates whose only dynamic
+  values are charset-validated bus names, UUID-re-serialized window ids, and
+  integers. Web searches percent-encode the query, require http(s) templates
+  containing `{query}`, and open via gio's default-browser launch — custom
+  engine keywords cannot shadow the core grammar.
+- Every value interpolated into a compositor IPC command passes a single
+  charset/format choke point and is re-validated on execute, since ids
+  round-trip through the UI: window ids (KWin uuid, Hyprland `0x…` address,
+  niri/sway numeric), output names, workspace indices, backlight device
+  names, and `slurp` geometry are all format-checked before use. IPC replies
+  are byte-bounded (16 MiB), not just time-bounded.
 - Searching never destroys: outside the explicit `kill` prefix all
   process-signal actions are destructive-flagged and require a confirm step
   that names the target. SIGKILL requires the extra step even under `kill`.
-- The store records item id, provider id, timestamp — never clipboard
+- The usage store records item id, provider id, timestamp — never clipboard
   contents, calculator expressions, or SSH details beyond the alias.
+  Clipboard history is read live under the explicit `clip` prefix only,
+  never indexed or persisted; cliphist entries round-trip through an opaque
+  token so a truncated preview is never written back as clipboard content.
+
+## Compositor support
+
+Backends are detected at startup (compositor sockets first, then
+`XDG_CURRENT_DESKTOP`) and can be forced per subsystem in the config
+file's `[backends]` section. A verb a backend can't perform shows one
+inert "isn't available here" row instead of failing on Enter.
+
+| Feature | KDE/KWin | Hyprland | niri | sway |
+| --- | --- | --- | --- | --- |
+| List/focus/close windows | ✓ | ✓ | ✓ | ✓ |
+| Fullscreen / float | ✓ | ✓ | ✓ | ✓ |
+| Move / resize / move-to-output | ✓ | ✓ | ✓ | ✓ |
+| Workspaces (switch / move-to) | ✓ | ✓ | ✓ | ✓ |
+| Tile to edge | ✓ | — | — | — |
+| Minimize | ✓ | — | — | — |
+| Maximize | ✓ | ✓ | — | — |
+| Keep above | ✓ | — | — | — |
+| Pin (all workspaces) | ✓ | ✓ | — | ✓ (sticky) |
+| Opacity | ✓ | ✓ | — | ✓ |
+| Swap two windows | ✓ | — | — | ✓ |
+| Saved layouts | ✓ | ✓ | best-effort (floating) | ✓ |
+| Clipboard history (`clip`) | klipper | cliphist | cliphist | cliphist |
+| Lock / logout | ✓ | ✓ | ✓ | ✓ |
+| Brightness | ✓ | logind | logind | logind |
+| Night light | ✓ | hyprsunset | — | — |
+| Screenshot | spectacle (region/window/full) | grim + slurp | grim + slurp | grim + slurp |
+| Do not disturb | ✓ | per notif daemon | per notif daemon | per notif daemon |
+
+- Window ids: KWin uuid, Hyprland `0x…` address, niri/sway numeric — all
+  re-validated on execute.
+- On Hyprland/niri/sway, clipboard history needs
+  [cliphist](https://github.com/sentriz/cliphist): add
+  `wl-paste --watch cliphist store` to your compositor autostart.
+- DND dispatches by notification daemon (plasmashell/swaync via inhibit,
+  dunst via `dunstctl`; mako has no pause control — row hidden).
+- Screenshots outside KDE use `grim` (full screen) and `grim` + `slurp`
+  (interactive region); active-window capture is KDE-only (no wlroots
+  equivalent). Files land in `$XDG_PICTURES_DIR/Screenshots`.
+
+### Hotkey per compositor
+
+KDE, Hyprland and GNOME ship the GlobalShortcuts portal — the daemon
+binds Alt+Space on first run. niri and sway don't; bind it yourself:
+
+```
+# hyprland.conf (alternative to the portal)
+bind = ALT, space, exec, palette toggle
+```
+
+```kdl
+// niri config.kdl, inside binds { }
+Mod+Space { spawn "palette" "toggle"; }
+```
+
+```
+# sway config
+bindsym Mod1+space exec palette toggle
+```
+
+### Non-goals
+
+- **river / labwc**: no queryable window IPC by design — window control
+  stays disabled there (everything else works).
+- **GNOME/Mutter**: no public window-control API, no layer-shell (overlay
+  degrades to a normal window), no data-control (clipboard history
+  unavailable).
+- X11 (EWMH) has a trait slot only; Plasma drops X11 in 6.8.
 
 ## Platform notes (honest limitations)
 
 - **KDE/KWin Wayland is the tier-1 target.** The windows provider uses
   KWin's scripting DBus interface (no public Wayland protocol exposes
-  window control to unprivileged clients on KWin as of 6.7). A Hyprland
-  IPC backend is implemented (source-verified against v0.55, honest caps:
-  no minimize/keep-above/tile/swap) but has not yet run against a live
-  Hyprland session; X11 (EWMH) has a trait slot only. Other compositors
-  cleanly self-disable.
-- GNOME/Mutter has no layer-shell; the overlay degrades to a normal window.
+  window control to unprivileged clients on KWin as of 6.7). The KWin
+  scripting API carries no stability promise; scripts feature-detect and
+  the provider degrades to disabled rather than breaking the palette.
+- Hyprland (IPC socket), niri (JSON-lines socket) and sway (i3-IPC) are
+  implemented with honest capability sets (table above) and verified
+  against live nested sessions.
 - Wayland clipboard semantics: copied text is served by the resident
   daemon; on KDE, klipper takes over the offer so it also survives daemon
-  restarts. On compositors without a clipboard manager it dies with the
-  daemon — a protocol constraint, not a bug.
-- The KWin scripting API carries no stability promise; scripts
-  feature-detect and the provider degrades to disabled rather than
-  breaking the palette.
+  restarts. With cliphist, the `wl-paste --watch` loop re-records
+  whatever the palette re-copies. On compositors without a clipboard
+  manager the offer dies with the daemon — a protocol constraint, not a
+  bug.

@@ -5,6 +5,7 @@
 //! these abstractions, never the reverse.
 
 pub mod clipboard;
+pub mod env;
 pub mod filemanager;
 pub mod hotkey;
 pub mod notify;

@@ -43,6 +43,7 @@ const KEYWORDS: &[(&str, Prefix)] = &[
     ("port", Prefix::Port),
     ("timer", Prefix::Timer),
     ("snip", Prefix::Snip),
+    ("clip", Prefix::Clip),
 ];
 
 /// True when `token` is claimed by the core grammar (case-insensitive).
@@ -133,6 +134,7 @@ mod tests {
         check("layout coding", Some(Prefix::Layout), "coding");
         check("port 3000", Some(Prefix::Port), "3000");
         check("timer 10m tea", Some(Prefix::Timer), "10m tea");
+        check("clip token", Some(Prefix::Clip), "token");
         check(
             "snip add addr 42 Main St",
             Some(Prefix::Snip),

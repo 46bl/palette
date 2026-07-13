@@ -59,6 +59,11 @@ use super::{
 /// How long one socket round trip may take before the request times out.
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(800);
 
+/// Upper bound on a single IPC reply (16 MiB). A real `j/clients` reply is
+/// a few KiB; this only guards against a runaway or hostile peer on the
+/// socket, mirroring the sway backend's `MAX_REPLY_LEN`.
+const MAX_REPLY_LEN: u64 = 16 * 1024 * 1024;
+
 pub struct HyprlandBackend {
     socket: PathBuf,
 }
@@ -84,7 +89,10 @@ impl HyprlandBackend {
     }
 
     /// One request → reply round trip (one connection per request, read
-    /// to EOF — Hyprland closes the connection after answering).
+    /// to EOF — Hyprland closes the connection after answering). The read
+    /// is capped at [`MAX_REPLY_LEN`] so a pathological or hostile peer on
+    /// the socket cannot balloon memory within the timeout window; the
+    /// 800 ms deadline bounds time, not bytes.
     async fn request(&self, body: &str) -> Result<String, WindowError> {
         let io = async {
             let mut stream = UnixStream::connect(&self.socket).await.map_err(|err| {
@@ -95,10 +103,18 @@ impl HyprlandBackend {
                 .await
                 .map_err(|err| WindowError::Backend(format!("write request: {err}")))?;
             let mut reply = String::new();
-            stream
+            // `take` caps the bytes read; a reply at the cap is treated as
+            // overflow (a well-behaved Hyprland reply is far smaller).
+            let read = stream
+                .take(MAX_REPLY_LEN + 1)
                 .read_to_string(&mut reply)
                 .await
                 .map_err(|err| WindowError::Backend(format!("read reply: {err}")))?;
+            if read as u64 > MAX_REPLY_LEN {
+                return Err(WindowError::Backend(format!(
+                    "Hyprland reply exceeded {MAX_REPLY_LEN} bytes"
+                )));
+            }
             Ok(reply)
         };
         tokio::time::timeout(REQUEST_TIMEOUT, io)
@@ -287,9 +303,13 @@ pub(super) fn dispatch_for(
             let alpha = f64::from(*percent) / 100.0;
             vec![format!("setprop {target} opacity {alpha:.2}")]
         }
+        // Resize FIRST, then move: `resizewindowpixel` resizes about the
+        // window's center (shifting its top-left), so the move must land
+        // last to fix the final position — verified live against Hyprland
+        // 0.55.4 (at [50,60] + resize 720×520 drifts to [330,160]).
         WindowAction::SetFrame { x, y, w, h } => vec![
-            format!("movewindowpixel exact {x} {y},{target}"),
             format!("resizewindowpixel exact {w} {h},{target}"),
+            format!("movewindowpixel exact {x} {y},{target}"),
         ],
         WindowAction::Swap { .. } => {
             return Err(WindowError::Backend(
@@ -720,7 +740,9 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_for_set_frame_is_move_then_resize() {
+    fn dispatch_for_set_frame_is_resize_then_move() {
+        // Resize precedes move: `resizewindowpixel` resizes about the
+        // center, so the move must land last to fix the final position.
         assert_eq!(
             dispatch_for(
                 ADDR,
@@ -733,8 +755,8 @@ mod tests {
             )
             .unwrap(),
             vec![
-                "movewindowpixel exact 40 -8,address:0x55f13ea11a20".to_string(),
                 "resizewindowpixel exact 900 620,address:0x55f13ea11a20".to_string(),
+                "movewindowpixel exact 40 -8,address:0x55f13ea11a20".to_string(),
             ]
         );
     }
@@ -1084,5 +1106,212 @@ mod tests {
         assert_eq!(logical_size(2560, 1440, 1.0, 3), (1440, 2560));
         // A degenerate scale must not divide by zero.
         assert_eq!(logical_size(100, 100, 0.0, 0), (100, 100));
+    }
+
+    // ---- live mutation ------------------------------------------------------
+
+    async fn hypr_settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    }
+
+    async fn find(backend: &HyprlandBackend, id: &str) -> Option<WindowInfo> {
+        backend
+            .snapshot()
+            .await
+            .expect("snapshot")
+            .windows
+            .into_iter()
+            .find(|w| w.id == id)
+    }
+
+    fn close_to(a: i32, b: i32, tol: i32) -> bool {
+        (a - b).abs() <= tol
+    }
+
+    /// Live mutation drill against a *scratch nested* Hyprland session
+    /// (`$HYPRLAND_INSTANCE_SIGNATURE`). Never point this at a real
+    /// session — it moves, resizes, floats and closes the test window.
+    /// Only a window we spawned (kitty/alacritty) is ever touched; skips
+    /// gracefully when none is present. This is the backend's first
+    /// live-run harness (it was previously only source-verified).
+    #[tokio::test]
+    #[ignore = "requires a scratch nested Hyprland session (HYPRLAND_INSTANCE_SIGNATURE); mutates windows"]
+    async fn hyprland_live_mutation() {
+        let backend = HyprlandBackend::new().expect("HYPRLAND_INSTANCE_SIGNATURE must be live");
+        let snap = backend.snapshot().await.expect("snapshot");
+        let Some(target) = snap
+            .windows
+            .iter()
+            .find(|w| matches!(w.app_class.as_str(), "kitty" | "Alacritty" | "alacritty"))
+            .cloned()
+        else {
+            println!(
+                "SKIP: no kitty/alacritty test window (windows: {:?})",
+                snap.windows
+                    .iter()
+                    .map(|w| w.app_class.as_str())
+                    .collect::<Vec<_>>()
+            );
+            return;
+        };
+        let id = target.id.clone();
+        println!("target {id}: {target:?}");
+
+        // Focus.
+        backend.act(&id, WindowAction::Focus).await.expect("Focus");
+        hypr_settle().await;
+        assert!(
+            find(&backend, &id).await.expect("after Focus").active,
+            "should be focused"
+        );
+
+        // Fullscreen there and back — Hyprland reports mode 2 (fullscreen).
+        backend
+            .act(&id, WindowAction::ToggleFullscreen)
+            .await
+            .expect("Fullscreen");
+        hypr_settle().await;
+        assert!(
+            find(&backend, &id).await.expect("fs").fullscreen,
+            "should be fullscreen"
+        );
+        backend
+            .act(&id, WindowAction::ToggleFullscreen)
+            .await
+            .expect("Fullscreen back");
+        hypr_settle().await;
+        assert!(
+            !find(&backend, &id).await.expect("unfs").fullscreen,
+            "should exit fullscreen"
+        );
+
+        // Float, then absolute move + resize. Hyprland's `at`/`size` are
+        // global frame coordinates.
+        backend.act(&id, WindowAction::Float).await.expect("Float");
+        hypr_settle().await;
+        backend
+            .act(&id, WindowAction::MoveTo { x: 50, y: 60 })
+            .await
+            .expect("MoveTo");
+        hypr_settle().await;
+        let moved = find(&backend, &id).await.expect("moved").geometry;
+        println!("after MoveTo(50,60): {moved:?}");
+        assert!(
+            close_to(moved.x, 50, 8) && close_to(moved.y, 60, 8),
+            "near (50,60): {moved:?}"
+        );
+
+        backend
+            .act(&id, WindowAction::Resize { w: 720, h: 520 })
+            .await
+            .expect("Resize");
+        hypr_settle().await;
+        let resized = find(&backend, &id).await.expect("resized").geometry;
+        println!("after Resize(720x520): {resized:?}");
+        assert!(
+            close_to(resized.w, 720, 64) && close_to(resized.h, 520, 64),
+            "near 720x520: {resized:?}"
+        );
+
+        // SetFrame validates the resize-then-move order (resize recenters).
+        backend
+            .act(
+                &id,
+                WindowAction::SetFrame {
+                    x: 90,
+                    y: 110,
+                    w: 640,
+                    h: 480,
+                },
+            )
+            .await
+            .expect("SetFrame");
+        hypr_settle().await;
+        let framed = find(&backend, &id).await.expect("framed").geometry;
+        println!("after SetFrame(90,110,640,480): {framed:?}");
+        assert!(
+            close_to(framed.x, 90, 8)
+                && close_to(framed.y, 110, 8)
+                && close_to(framed.w, 640, 64)
+                && close_to(framed.h, 480, 64),
+            "SetFrame should place and size: {framed:?}"
+        );
+
+        // Pin (floating window): our snapshot maps pinned → desktop None.
+        backend
+            .act(&id, WindowAction::TogglePin)
+            .await
+            .expect("Pin");
+        hypr_settle().await;
+        assert_eq!(
+            find(&backend, &id).await.expect("pinned").desktop,
+            None,
+            "pinned → desktop None"
+        );
+        backend
+            .act(&id, WindowAction::TogglePin)
+            .await
+            .expect("Unpin");
+        hypr_settle().await;
+        assert!(
+            find(&backend, &id)
+                .await
+                .expect("unpinned")
+                .desktop
+                .is_some(),
+            "unpinned rejoins a workspace"
+        );
+
+        // Opacity — assert Hyprland accepts the command (setprop).
+        backend
+            .act(&id, WindowAction::Opacity { percent: 80 })
+            .await
+            .expect("Opacity");
+        hypr_settle().await;
+
+        // Workspaces: move to a workspace the window isn't on, then switch.
+        let current = find(&backend, &id).await.expect("w").desktop.unwrap_or(1);
+        let target_ws = if current == 3 { 4 } else { 3 };
+        backend
+            .act(&id, WindowAction::MoveToWorkspace { index: target_ws })
+            .await
+            .expect("MoveToWorkspace");
+        hypr_settle().await;
+        assert_eq!(
+            find(&backend, &id).await.expect("moved ws").desktop,
+            Some(target_ws),
+            "on workspace {target_ws}"
+        );
+        backend
+            .switch_workspace(target_ws)
+            .await
+            .expect("switch_workspace");
+        hypr_settle().await;
+        assert_eq!(
+            backend.snapshot().await.expect("snap").current_workspace,
+            target_ws,
+            "workspace {target_ws} current"
+        );
+
+        // Bogus address: focuswindow replies "No such window found" →
+        // WindowGone (verified live against 0.55.4).
+        match backend.act("0xdeadbeef", WindowAction::Focus).await {
+            Ok(()) => panic!("focus on a bogus address should not succeed"),
+            Err(err) => {
+                println!("bogus-address classified as: {err:?}");
+                assert!(
+                    matches!(&err, WindowError::WindowGone(a) if a == "0xdeadbeef"),
+                    "bogus address should be WindowGone, got {err:?}"
+                );
+            }
+        }
+
+        // Close.
+        backend.act(&id, WindowAction::Close).await.expect("Close");
+        hypr_settle().await;
+        assert!(
+            find(&backend, &id).await.is_none(),
+            "window gone after Close"
+        );
     }
 }

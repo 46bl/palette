@@ -157,12 +157,21 @@ fn bind_row(row: &gtk::Box, item: &ResultItem) {
                 label.set_text(&item.provider_id.to_uppercase());
             }
             _ => {
-                // The text column.
+                // The text column. Error rows (the display-only failure
+                // notice) get a red-title accent.
+                let is_error = item.id == "error" && item.provider_id.is_empty();
                 let mut inner = widget.first_child();
                 while let Some(text_widget) = inner {
                     if let Some(label) = text_widget.downcast_ref::<gtk::Label>() {
                         match label.widget_name().as_str() {
-                            "title" => label.set_text(&item.title),
+                            "title" => {
+                                label.set_text(&item.title);
+                                if is_error {
+                                    label.add_css_class("palette-error");
+                                } else {
+                                    label.remove_css_class("palette-error");
+                                }
+                            }
                             "subtitle" => {
                                 label.set_text(item.subtitle.as_deref().unwrap_or_default());
                                 label.set_visible(item.subtitle.is_some());

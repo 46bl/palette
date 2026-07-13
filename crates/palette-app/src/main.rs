@@ -47,28 +47,40 @@ fn main() -> anyhow::Result<()> {
 fn doctor() -> anyhow::Result<()> {
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "(unset)".into());
     println!("palette {} — doctor", env!("CARGO_PKG_VERSION"));
-    match palette_core::PaletteConfig::load() {
-        (_, palette_core::ConfigStatus::Loaded(path)) => {
+    let (config, config_status) = palette_core::PaletteConfig::load();
+    match config_status {
+        palette_core::ConfigStatus::Loaded(path) => {
             println!("config:   {} (loaded)", path.display());
         }
-        (_, palette_core::ConfigStatus::MissingUsingDefaults(path)) => {
+        palette_core::ConfigStatus::MissingUsingDefaults(path) => {
             println!(
                 "config:   {} (missing — defaults; created on next daemon run)",
                 path.display()
             );
         }
-        (_, palette_core::ConfigStatus::InvalidUsingDefaults { path, error }) => {
+        palette_core::ConfigStatus::InvalidUsingDefaults { path, error } => {
             println!(
                 "config:   {} (INVALID — defaults in effect: {error})",
                 path.display()
             );
         }
-        (_, palette_core::ConfigStatus::NoConfigDir) => println!("config:   no config dir"),
+        palette_core::ConfigStatus::NoConfigDir => println!("config:   no config dir"),
     }
+    // Mirror the daemon: install the clipboard-history override so the
+    // report below reflects what the daemon will actually pick, not just
+    // auto-detection.
+    palette_platform::clipboard::set_history_backend_override(
+        config.backends.clipboard_history.clone(),
+    );
+    let windows_override = config.backends.windows.clone();
     println!("session:");
     println!("  XDG_SESSION_TYPE    = {}", env("XDG_SESSION_TYPE"));
     println!("  XDG_CURRENT_DESKTOP = {}", env("XDG_CURRENT_DESKTOP"));
     println!("  WAYLAND_DISPLAY     = {}", env("WAYLAND_DISPLAY"));
+    println!(
+        "  environment         = {} (socket vars win over the desktop var)",
+        palette_platform::env::current().name()
+    );
 
     let layer_shell = gtk4::init().is_ok() && gtk4_layer_shell::is_supported();
     println!(
@@ -99,13 +111,66 @@ fn doctor() -> anyhow::Result<()> {
                         "daemon:   {}",
                         if has(app::APP_ID).await { "running" } else { "not running" }
                     );
+                    // Run the daemon's own selection (honoring the config
+                    // override) so the report matches what will actually be
+                    // used, not just raw env probes.
+                    match palette_platform::windows::detect_backend_with_override(
+                        windows_override.as_deref(),
+                    )
+                    .await
+                    {
+                        Some(backend) => println!(
+                            "windows:  {} backend{}",
+                            backend.id(),
+                            match windows_override.as_deref() {
+                                Some(name) if !matches!(name, "" | "auto") =>
+                                    " (forced by [backends] windows)",
+                                _ => " (auto-detected)",
+                            }
+                        ),
+                        None => println!(
+                            "windows:  disabled{}",
+                            if matches!(windows_override.as_deref(), Some("none")) {
+                                " (by [backends] windows = \"none\")"
+                            } else {
+                                " (no supported compositor detected)"
+                            }
+                        ),
+                    }
                     println!(
-                        "windows:  org.kde.KWin {}",
-                        if has("org.kde.KWin").await {
-                            "present (KWin scripting backend available)"
+                        "notify:   org.freedesktop.Notifications {}",
+                        if has("org.freedesktop.Notifications").await {
+                            "present (timers + action errors deliverable)"
                         } else {
-                            "absent (windows provider disabled on this compositor)"
+                            "absent (timer/DND notifications will not appear)"
                         }
+                    );
+                    println!(
+                        "reveal:   org.freedesktop.FileManager1 {}",
+                        if has("org.freedesktop.FileManager1").await {
+                            "present (files 'reveal' works)"
+                        } else {
+                            "absent (files Ctrl+Enter opens the parent folder instead)"
+                        }
+                    );
+                    match palette_platform::clipboard::history_backend().await {
+                        Some(backend) => println!(
+                            "clipboard-history: {} (`clip` provider available)",
+                            backend.name()
+                        ),
+                        None => println!(
+                            "clipboard-history: none (no klipper on the bus, no cliphist in PATH; `clip` shows install guidance)"
+                        ),
+                    }
+                    use palette_platform::system as sys;
+                    let onoff = |b: bool| if b { "available" } else { "unavailable" };
+                    println!(
+                        "system:   logout {} · brightness {} · night-light {} · screenshot {} · dnd {}",
+                        onoff(sys::logout_available()),
+                        onoff(sys::brightness_available()),
+                        onoff(sys::night_light_available()),
+                        onoff(sys::screenshot_available()),
+                        onoff(sys::dnd_available().await),
                     );
                 }
                 match ashpd::desktop::global_shortcuts::GlobalShortcuts::new().await {
@@ -131,7 +196,7 @@ fn doctor() -> anyhow::Result<()> {
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::home_dir().map(|h| h.join(".local/share")))
         .map(|b| b.join("palette/palette.db"));
-    match db {
+    match &db {
         Some(path) => println!(
             "history:  {} ({})",
             path.display(),
@@ -143,10 +208,36 @@ fn doctor() -> anyhow::Result<()> {
         ),
         None => println!("history:  no data directory resolvable"),
     }
+
+    // Stored user content: search engines, layouts, snippets.
+    if let Ok(store) = palette_providers::store::UsageStore::open_default() {
+        println!(
+            "stored:   {} search engine(s) · {} layout(s) · {} snippet(s)",
+            store.search_engines().len(),
+            store.list_layouts().len(),
+            store.list_snippets().len(),
+        );
+    }
+
+    println!(
+        "screenshot: spectacle {}",
+        match find_executable("spectacle") {
+            Some(path) => format!("{} (region/window/full)", path.display()),
+            None => "not installed (screenshot commands will fail)".to_string(),
+        }
+    );
     println!(
         "clipboard: wlr/ext data-control via arboard (daemon-resident; klipper persists on KDE)"
     );
     Ok(())
+}
+
+/// First match for `name` on `$PATH` that is a regular executable file.
+fn find_executable(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Forward a verb to the running daemon over GApplication's DBus interface.

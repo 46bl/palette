@@ -63,6 +63,9 @@ pub fn run_daemon() -> anyhow::Result<()> {
 
         let config = load_config();
         palette_platform::terminal::set_terminal_override(config.terminal.program.clone());
+        palette_platform::clipboard::set_history_backend_override(
+            config.backends.clipboard_history.clone(),
+        );
 
         let palette = PaletteWindow::new(app, config.ui.width, config.ui.height);
         let (tx, rx) = async_channel::unbounded::<UiMsg>();
@@ -152,7 +155,10 @@ fn build_providers(
     let apps = Arc::new(AppsProvider::new(gio_launcher()));
     // Backend detection is one DBus name check; blocking startup on it is
     // cheaper than plumbing an async constructor through GTK activate.
-    let windows = bridge::runtime().block_on(WindowsProvider::detect(store.clone()));
+    let windows = bridge::runtime().block_on(WindowsProvider::detect_with_override(
+        store.clone(),
+        config.backends.windows.as_deref(),
+    ));
     let files = Arc::new(FilesProvider::new(
         gio_url_opener(),
         &config.files.extra_roots,
@@ -184,6 +190,7 @@ fn build_providers(
         Arc::new(TimersProvider::new(notifier)),
         Arc::new(SnippetsProvider::new(store)),
         Arc::new(SystemProvider::new()),
+        Arc::new(palette_providers::clip::ClipProvider::new()),
     ];
     if !config.providers.disabled.is_empty() {
         providers.retain(|p| {
@@ -672,7 +679,10 @@ fn handle_exec_outcome(
         Ok(ExecOutcome::CopyToClipboard(text)) => {
             match palette_platform::clipboard::set_text(&text) {
                 Ok(()) => palette.hide(),
-                Err(err) => tracing::error!(%err, "clipboard write failed"),
+                Err(err) => {
+                    tracing::error!(%err, "clipboard write failed");
+                    palette.show_error(&format!("Clipboard write failed: {err}"));
+                }
             }
         }
         Ok(ExecOutcome::RefreshQuery) => {
@@ -684,6 +694,9 @@ fn handle_exec_outcome(
         Err(err) => {
             tracing::error!(item = %request.item_id, action = %request.action_id, %err,
                 "action failed");
+            // Keep the overlay open and name the failure instead of
+            // silently swallowing it (spec: user-facing action errors).
+            palette.show_error(&format!("Action failed: {err}"));
         }
     }
 }

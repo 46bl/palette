@@ -1,10 +1,10 @@
 //! Global-hotkey backends.
 //!
 //! Primary backend: the XDG Desktop Portal `GlobalShortcuts` interface
-//! (works on KDE/GNOME/wlroots Wayland). An X11 grab backend can slot in
-//! later behind the `x11-fallback` feature; sessions with neither still get
-//! toggling via the CLI verbs (`palette toggle`), which users can bind to a
-//! key in their DE's own shortcut settings.
+//! (works on KDE/GNOME/wlroots Wayland). A future X11 grab backend could
+//! slot in here (not yet implemented — no feature flag exists); sessions
+//! with neither still get toggling via the CLI verbs (`palette toggle`),
+//! which users can bind to a key in their DE's own shortcut settings.
 
 pub mod portal;
 

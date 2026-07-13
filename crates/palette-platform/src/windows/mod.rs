@@ -7,14 +7,18 @@
 //! `internalId` uuid in canonical hyphenated form (braces stripped), for
 //! Hyprland the window address (`0x` + lowercase hex).
 //!
-//! Implementations: [`KWinBackend`] (KWin ≥ 6 scripting over DBus) and
-//! [`HyprlandBackend`] (Hyprland's IPC socket); an X11 backend can slot
-//! in behind the same trait later. Backend selection happens once at
-//! startup via [`detect_backend`], KWin first.
+//! Implementations: [`KWinBackend`] (KWin ≥ 6 scripting over DBus),
+//! [`HyprlandBackend`] (Hyprland's IPC socket), [`NiriBackend`] (niri's
+//! JSON-lines socket; numeric u64 ids), and [`SwayBackend`] (i3-IPC;
+//! numeric con_ids). Backend selection happens once at startup via
+//! [`detect_backend`] — KWin, then Hyprland, then niri, then sway — or is
+//! forced by the config file's `[backends] windows` value.
 
 mod hyprland;
 mod kwin;
 mod kwin_templates;
+mod niri;
+mod sway;
 
 use std::sync::Arc;
 
@@ -22,6 +26,8 @@ use async_trait::async_trait;
 
 pub use hyprland::HyprlandBackend;
 pub use kwin::KWinBackend;
+pub use niri::NiriBackend;
+pub use sway::SwayBackend;
 
 bitflags::bitflags! {
     /// What a backend can actually do. KWin scripting supports everything;
@@ -213,14 +219,55 @@ pub trait WindowBackend: Send + Sync {
 /// Every failure path logs why so a disabled windows provider is
 /// diagnosable from the journal.
 pub async fn detect_backend() -> Option<Arc<dyn WindowBackend>> {
+    detect_backend_with_override(None).await
+}
+
+/// Backend selection with a config-file override (`[backends] windows`).
+/// `"auto"`/unknown values fall through to detection; `"none"` disables.
+pub async fn detect_backend_with_override(
+    override_name: Option<&str>,
+) -> Option<Arc<dyn WindowBackend>> {
+    match override_name.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("auto") | Some("") => {}
+        Some("none") => {
+            tracing::info!("window control disabled by config");
+            return None;
+        }
+        Some("kwin") => return detect_kwin().await,
+        Some("hyprland") => return detect_hyprland(),
+        Some("niri") => return detect_niri(),
+        Some("sway") => return detect_sway(),
+        Some(other) => {
+            tracing::warn!(
+                backend = other,
+                "unknown [backends] windows value; using auto"
+            );
+        }
+    }
     if let Some(backend) = detect_kwin().await {
         return Some(backend);
     }
     if let Some(backend) = detect_hyprland() {
         return Some(backend);
     }
+    if let Some(backend) = detect_niri() {
+        return Some(backend);
+    }
+    if let Some(backend) = detect_sway() {
+        return Some(backend);
+    }
     tracing::info!("no supported compositor detected; window control disabled");
     None
+}
+
+/// niri backend detection ($NIRI_SOCKET); lives in `niri.rs`.
+fn detect_niri() -> Option<Arc<dyn WindowBackend>> {
+    niri::detect()
+}
+
+/// sway backend detection ($SWAYSOCK); lives in `sway.rs`.
+fn detect_sway() -> Option<Arc<dyn WindowBackend>> {
+    sway::detect()
 }
 
 async fn detect_kwin() -> Option<Arc<dyn WindowBackend>> {

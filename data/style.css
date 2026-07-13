@@ -60,3 +60,8 @@ listview.palette-list > row:selected {
     color: #585b70;
     letter-spacing: 1px;
 }
+
+/* Display-only action-failure row (see PaletteWindow::show_error). */
+.palette-title.palette-error {
+    color: #f38ba8;
+}

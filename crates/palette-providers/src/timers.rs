@@ -25,6 +25,19 @@ use palette_core::{
 const MIN_SECS: u64 = 5;
 /// Longest accepted duration (24 h). Longer wants a calendar, not a palette.
 const MAX_SECS: u64 = 24 * 60 * 60;
+/// Timer labels are truncated to this many chars before they enter the
+/// `timers:start:` item id, so a pathological paste can't build an
+/// unbounded id that round-trips through the UI.
+const MAX_LABEL_CHARS: usize = 128;
+
+/// Truncate a label on a char boundary (never mid-codepoint).
+fn clamp_label(label: &str) -> String {
+    if label.chars().count() <= MAX_LABEL_CHARS {
+        label.to_string()
+    } else {
+        label.chars().take(MAX_LABEL_CHARS).collect()
+    }
+}
 
 /// Minimum enforced when re-validating a `timers:start:` id on execute.
 /// Under `cfg(test)` it relaxes to zero so a zero-second timer can complete
@@ -104,6 +117,7 @@ impl TimersProvider {
 
     fn start_row(&self, duration: Duration, label: &str) -> ResultItem {
         let span = format_span(duration);
+        let label = clamp_label(label);
         let title = if label.is_empty() {
             format!("Start timer — {span}")
         } else {
@@ -353,6 +367,26 @@ mod tests {
             provider_id: "timers".into(),
             query_id: 1,
         }
+    }
+
+    #[test]
+    fn long_labels_are_capped_in_the_start_id() {
+        let (notifier, _rx) = sink();
+        let provider = TimersProvider::new(notifier);
+        let long = "x".repeat(5000);
+        let row = provider.start_row(Duration::from_secs(60), &long);
+        // Prefix is "timers:start:60:" (16 chars) + at most MAX_LABEL_CHARS.
+        let label_len = row
+            .id
+            .strip_prefix("timers:start:60:")
+            .unwrap()
+            .chars()
+            .count();
+        assert_eq!(label_len, MAX_LABEL_CHARS);
+        // Multibyte labels are truncated on a char boundary, never a panic.
+        let emoji = "🔥".repeat(300);
+        let row = provider.start_row(Duration::from_secs(60), &emoji);
+        assert!(row.id.starts_with("timers:start:60:🔥"));
     }
 
     #[test]
