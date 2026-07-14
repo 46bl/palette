@@ -1,0 +1,54 @@
+name: Release
+
+# Before pushing a tag, bump [workspace.package].version in Cargo.toml to
+# match (e.g. 0.1.0 -> tag v0.1.0). Not automated here.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-4-dev \
+            libgtk4-layer-shell-dev \
+            pkg-config \
+            build-essential
+
+      - name: Set up Rust toolchain (reads rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Cache cargo registry and target dir
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p palette-app
+
+      - name: Assemble release tarball
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          STAGE_DIR="palette-${VERSION}"
+          mkdir -p "$STAGE_DIR"
+          cp target/release/palette "$STAGE_DIR/"
+          cp data/dev.palette.Palette.desktop "$STAGE_DIR/"
+          cp data/dev.palette.Palette.service "$STAGE_DIR/"
+          cp install.sh "$STAGE_DIR/"
+          cp README.md "$STAGE_DIR/"
+          tar -czf "${STAGE_DIR}.tar.gz" "$STAGE_DIR"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: palette-*.tar.gz
+          generate_release_notes: true
